@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BIMcollab Model Tag Matrix</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>BIMcollab Model Tag Matrix</h1>
+        <p class="subtitle">Click cells to assign/unassign model tags &bull; Shift+Click for ranges &bull; Import/Export Excel CSV</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-demo" class="btn secondary" title="Load sample data to test the UI">Load Demo</button>
+      <button id="btn-toggle-log" class="btn secondary">API Log</button>
+    </div>
+  </header>
+
+  <section class="connection-bar">
+    <label class="field">
+      <span>Space URL</span>
+      <input id="inp-origin" type="text" placeholder="https://your-space.bimcollab.com" />
+    </label>
+    <label class="field field-guid">
+      <span>Project GUID</span>
+      <input id="inp-guid" type="text" placeholder="00000000-0000-0000-0000-000000000000" />
+    </label>
+    <label class="field field-sm">
+      <span>View</span>
+      <select id="inp-view">
+        <option value="Shared" selected>Shared</option>
+        <option value="Private">Private</option>
+      </select>
+    </label>
+    <label class="field field-token">
+      <span>Bearer Token <small>(DevTools &rarr; Network &rarr; Authorization)</small></span>
+      <div class="token-wrap">
+        <input id="inp-token" type="password" placeholder="Paste eyJ... token (stays in memory only)" autocomplete="off" />
+        <button id="btn-eye" class="icon-btn" type="button" title="Show/hide token">&#128065;</button>
+      </div>
+    </label>
+    <button id="btn-load" class="btn primary">Load Live Data</button>
+  </section>
+
+  <section class="toolbar">
+    <div class="toolbar-left">
+      <input id="inp-search" type="search" placeholder="Filter models by name or ID..." />
+      <select id="sel-filter">
+        <option value="all">All models</option>
+        <option value="untagged">Untagged only</option>
+        <option value="modified">Modified only</option>
+      </select>
+      <span id="stats-pill" class="stats-pill">0 models &bull; 0 tags</span>
+    </div>
+
+    <div class="toolbar-right">
+      <button id="btn-new-tag" class="btn secondary">+ New Tag</button>
+      <label class="btn secondary file-btn">
+        Import CSV Matrix
+        <input id="inp-csv" type="file" accept=".csv,.tsv,.txt" hidden />
+      </label>
+      <button id="btn-export" class="btn secondary">Export CSV</button>
+      <button id="btn-revert" class="btn secondary" disabled>Revert</button>
+      <button id="btn-apply" class="btn success" disabled>Apply Changes (0)</button>
+    </div>
+  </section>
+
+  <div id="status-banner" class="status-banner hidden"></div>
+
+  <main class="matrix-shell">
+    <div id="empty-state" class="empty-state">
+      <h2>Ready to manage your BIMcollab Model Tags</h2>
+      <p>Paste your <strong>Bearer Token</strong> above and click <strong>Load Live Data</strong>, or click <strong>Load Demo</strong> to preview the matrix UI right away.</p>
+    </div>
+    <div id="matrix-scroll" class="matrix-scroll hidden">
+      <table id="matrix-table" class="matrix-table">
+        <thead id="matrix-head"></thead>
+        <tbody id="matrix-body"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <aside id="log-drawer" class="log-drawer hidden">
+    <div class="log-header">
+      <strong>API Activity &amp; Debug Log</strong>
+      <button id="btn-clear-log" class="btn sm secondary">Clear</button>
+    </div>
+    <pre id="log-output"></pre>
+  </aside>
+
+  <!-- New Tag Modal -->
+  <div id="modal-new-tag" class="modal hidden">
+    <div class="modal-card">
+      <h3>Create New Model Tag</h3>
+      <p class="modal-desc">Creates a tag in BIMcollab (or locally in Demo mode) and adds it as a new column.</p>
+      <input id="inp-new-tag-name" type="text" placeholder="e.g. Phase 1, Structural, Existing..." />
+      <div class="modal-actions">
+        <button id="btn-cancel-tag" class="btn secondary">Cancel</button>
+        <button id="btn-confirm-tag" class="btn primary">Create Tag</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CSV Import Column Picker Modal -->
+  <div id="modal-csv" class="modal hidden">
+    <div class="modal-card">
+      <h3>Import CSV Matrix</h3>
+      <p id="csv-summary" class="modal-desc"></p>
+      <label class="field">
+        <span>Model Name Column</span>
+        <select id="sel-csv-model-col"></select>
+      </label>
+      <label class="checkbox-row">
+        <input id="chk-csv-unassign" type="checkbox" />
+        <span>Also unassign models where cell is blank (unchecked = only add X marks)</span>
+      </label>
+      <div class="modal-actions">
+        <button id="btn-cancel-csv" class="btn secondary">Cancel</button>
+        <button id="btn-confirm-csv" class="btn primary">Preview Changes on Grid</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
