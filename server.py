@@ -2,7 +2,7 @@
 """
 Local server + CORS proxy for BIMcollab Model Tag Matrix UI.
 Serves static files from this directory and proxies /proxy/<path> to
-https://<space>.bimcollab.com/moma/projectservice/<path>.
+https://<space>.bimcollab.com/<path> (restricted to /moma/ and /bcf/ paths).
 Zero third-party dependencies (Python stdlib only).
 """
 
@@ -37,11 +37,14 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(400, {"error": "X-Target-Origin must be an https://*.bimcollab.com URL"})
             return
 
-        # Strip "/proxy" prefix and forward path + query verbatim
+        # Strip "/proxy" prefix and forward allowed API paths (/moma/ or /bcf/) verbatim
         upstream_path = self.path[len("/proxy"):]
         if not upstream_path.startswith("/"):
             upstream_path = "/" + upstream_path
-        upstream_url = f"{target_origin}/moma/projectservice{upstream_path}"
+        if not (upstream_path.startswith("/moma/") or upstream_path.startswith("/bcf/")):
+            self._send_json(400, {"error": "Proxy path must start with /moma/ or /bcf/"})
+            return
+        upstream_url = f"{target_origin}{upstream_path}"
 
         content_length = int(self.headers.get("Content-Length", "0") or "0")
         body = self.rfile.read(content_length) if content_length > 0 else None

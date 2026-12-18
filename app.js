@@ -2,12 +2,12 @@
   // === STATE ===
   const state = {
     demoMode: false,
+    projects: [],         // [{ id, name }]
+    activeProject: null,  // { id, name }
     models: [],           // [{ id, name }]
     tags: [],             // [{ id, name }]
-    // initialAssigned: Map<tagId, Set<modelId>>
-    initialAssigned: new Map(),
-    // currentAssigned: Map<tagId, Set<modelId>>
-    currentAssigned: new Map(),
+    initialAssigned: new Map(), // Map<tagId, Set<modelId>>
+    currentAssigned: new Map(), // Map<tagId, Set<modelId>>
     lastClicked: null,    // { tagId, visibleIndex } for Shift+Click range toggle
     csvParsed: null,      // { headers, rows }
   };
@@ -18,8 +18,18 @@
   const inpGuid = $('inp-guid');
   const inpView = $('inp-view');
   const inpToken = $('inp-token');
+  const tokenStatus = $('token-status');
+  const activeProjectBadge = $('active-project-badge');
+  const selProject = $('sel-project');
+  const inpProjectFilter = $('inp-project-filter');
+  const projectsCountHint = $('projects-count-hint');
+  const btnFetchProjects = $('btn-fetch-projects');
   const inpSearch = $('inp-search');
   const selFilter = $('sel-filter');
+  const selTagMode = $('sel-tag-mode');
+  const selTagFilter = $('sel-tag-filter');
+  const inpTagSearch = $('inp-tag-search');
+  const btnClearFilters = $('btn-clear-filters');
   const statsPill = $('stats-pill');
   const statusBanner = $('status-banner');
   const emptyState = $('empty-state');
@@ -48,20 +58,91 @@
     statusBanner.className = `status-banner ${type}`;
   }
 
-  // === API CLIENT (via local /proxy to avoid CORS) ===
+  // === JWT INSPECTION (client-side only) ===
   function getToken() {
     return inpToken.value.replace(/^Bearer\s+/i, '').trim();
   }
 
-  async function api(method, endpoint, body) {
+  function decodeJwtPayload(token) {
+    try {
+      const parts = token.split('.');
+      if (parts.length < 2) return null;
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+      return JSON.parse(atob(b64 + pad));
+    } catch {
+      return null;
+    }
+  }
+
+  function inspectTokenAndAutoFill() {
+    const token = getToken();
+    if (!token) {
+      tokenStatus.classList.add('hidden');
+      return null;
+    }
+    const payload = decodeJwtPayload(token);
+    if (!payload) {
+      tokenStatus.textContent = 'Invalid JWT format';
+      tokenStatus.className = 'token-status expired';
+      return null;
+    }
+
+    // Show expiry status
+    if (typeof payload.exp === 'number') {
+      const minsLeft = Math.round((payload.exp * 1000 - Date.now()) / 60000);
+      if (minsLeft <= 0) {
+        tokenStatus.textContent = `Token expired (${Math.abs(minsLeft)}m ago)`;
+        tokenStatus.className = 'token-status expired';
+      } else {
+        tokenStatus.textContent = `Token valid (${minsLeft}m left)`;
+        tokenStatus.className = 'token-status ok';
+      }
+    } else {
+      tokenStatus.textContent = 'Token detected';
+      tokenStatus.className = 'token-status ok';
+    }
+
+    // Auto-detect Space URL from iss / aud / custom claims if empty
+    const candidates = [
+      payload.iss,
+      payload.aud,
+      payload.space_url,
+      payload.spaceUrl,
+      payload.tenant,
+      payload.url,
+    ].flat().filter(v => typeof v === 'string');
+
+    for (const c of candidates) {
+      const m = c.match(/https:\/\/[a-z0-9-]+\.bimcollab\.com/i);
+      if (m && !inpOrigin.value.trim()) {
+        inpOrigin.value = m[0];
+        log('Auto-detected Space URL from JWT:', m[0]);
+        break;
+      }
+    }
+
+    // Auto-detect Project GUID if present in JWT claims and input is empty
+    const guidClaims = [payload.project_id, payload.projectId, payload.projectGuid, payload.project_guid];
+    for (const g of guidClaims) {
+      if (typeof g === 'string' && /^[0-9a-f-]{36}$/i.test(g) && !inpGuid.value.trim()) {
+        inpGuid.value = g;
+        log('Auto-detected Project GUID from JWT:', g);
+        break;
+      }
+    }
+
+    return payload;
+  }
+
+  // === API CLIENT (via local /proxy to avoid CORS) ===
+  async function rawApi(method, pathWithQuery, body) {
     const origin = inpOrigin.value.trim().replace(/\/+$/, '');
-    const guid = inpGuid.value.trim();
-    const view = inpView.value;
     const token = getToken();
     if (!token) throw new Error('Please paste your Bearer Token first.');
+    if (!origin) throw new Error('Please enter your Space URL (e.g. https://your-space.bimcollab.com).');
 
-    const sep = endpoint.includes('?') ? '&' : '?';
-    const url = `/proxy/Projects/${encodeURIComponent(guid)}/${endpoint}${sep}view=${encodeURIComponent(view)}`;
+    const url = `/proxy${pathWithQuery.startsWith('/') ? '' : '/'}${pathWithQuery}`;
     log(`${method} ${url}`, body);
 
     const res = await fetch(url, {
@@ -81,30 +162,151 @@
 
     log(`-> HTTP ${res.status}`, json ?? (text ? text.slice(0, 300) : '(empty)'));
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status} on ${method} ${endpoint}: ${text.slice(0, 200)}`);
+      throw new Error(`HTTP ${res.status} on ${method} ${pathWithQuery}: ${text.slice(0, 200)}`);
     }
     return json;
+  }
+
+  function getActiveGuid() {
+    return selProject.value.trim() || inpGuid.value.trim();
+  }
+
+  async function projectApi(method, endpoint, body) {
+    const guid = getActiveGuid();
+    const view = inpView.value;
+    if (!guid) throw new Error('Please select a project from the list or enter a Project GUID.');
+    const sep = endpoint.includes('?') ? '&' : '?';
+    return rawApi(
+      method,
+      `/moma/projectservice/Projects/${encodeURIComponent(guid)}/${endpoint}${sep}view=${encodeURIComponent(view)}`,
+      body
+    );
   }
 
   function extractArray(data) {
     if (Array.isArray(data)) return data;
     if (!data || typeof data !== 'object') return [];
-    for (const k of ['items', 'models', 'modelTags', 'tags', 'data', 'result']) {
+    for (const k of ['items', 'projects', 'models', 'modelTags', 'tags', 'data', 'result']) {
       if (Array.isArray(data[k])) return data[k];
     }
     return [];
   }
 
+  // === FETCH PROJECTS LIST ===
+  async function fetchProjects() {
+    try {
+      inspectTokenAndAutoFill();
+      btnFetchProjects.disabled = true;
+      showStatus('Fetching accessible projects from BIMcollab...', 'info');
+
+      // Try standard BIMcollab project endpoints in order
+      const endpoints = [
+        '/bcf/bc_2.1/projects',
+        '/bcf/2.1/projects',
+        '/moma/projectservice/Projects',
+      ];
+
+      let list = [];
+      let lastErr = null;
+      for (const ep of endpoints) {
+        try {
+          const data = await rawApi('GET', ep);
+          const arr = extractArray(data);
+          if (arr.length > 0 || Array.isArray(data)) {
+            list = arr;
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (!list.length && lastErr) throw lastErr;
+
+      state.projects = list
+        .map(p => ({
+          id: (p.project_id ?? p.projectId ?? p.id ?? p.guid ?? p.Id ?? '').trim(),
+          name: (p.name ?? p.projectName ?? p.title ?? p.Name ?? p.project_id ?? p.id ?? '').trim(),
+        }))
+        .filter(p => p.id)
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      renderProjectDropdown();
+      inpProjectFilter.classList.toggle('hidden', state.projects.length < 6);
+      projectsCountHint.textContent = `(${state.projects.length} found)`;
+
+      // If a GUID was already typed, select it in the dropdown
+      if (inpGuid.value.trim()) {
+        const match = state.projects.find(p => p.id.toLowerCase() === inpGuid.value.trim().toLowerCase());
+        if (match) selProject.value = match.id;
+      }
+
+      showStatus(`Loaded ${state.projects.length} project(s). Pick one and click Load Models.`, 'success');
+    } catch (err) {
+      showStatus(`Could not load project list: ${err.message}`, 'error');
+      logDrawer.classList.remove('hidden');
+    } finally {
+      btnFetchProjects.disabled = false;
+    }
+  }
+
+  function renderProjectDropdown() {
+    const q = inpProjectFilter.value.trim().toLowerCase();
+    const prev = selProject.value;
+    const filtered = state.projects.filter(
+      p => !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q)
+    );
+
+    selProject.innerHTML = '';
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = filtered.length
+      ? `-- Select a project (${filtered.length}) --`
+      : '-- No matching projects --';
+    selProject.appendChild(placeholder);
+
+    for (const p of filtered) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name;
+      opt.title = `${p.name} (${p.id})`;
+      selProject.appendChild(opt);
+    }
+
+    if (prev && filtered.some(p => p.id === prev)) {
+      selProject.value = prev;
+    }
+  }
+
+  function updateActiveProjectBadge() {
+    if (!state.activeProject) {
+      activeProjectBadge.classList.add('hidden');
+      return;
+    }
+    const label = state.activeProject.name || state.activeProject.id;
+    activeProjectBadge.textContent = `${label} (${inpView.value})`;
+    activeProjectBadge.title = `Project GUID: ${state.activeProject.id}`;
+    activeProjectBadge.classList.remove('hidden');
+  }
+
   // === LOAD LIVE DATA ===
   async function loadLiveData() {
     try {
+      inspectTokenAndAutoFill();
       btnLoad.disabled = true;
-      showStatus('Loading models and tags from BIMcollab...', 'info');
+      const guid = getActiveGuid();
+      if (!guid) throw new Error('Select a project from the dropdown or enter a Project GUID.');
+
+      const matchedProj = state.projects.find(p => p.id.toLowerCase() === guid.toLowerCase());
+      state.activeProject = matchedProj || { id: guid, name: guid };
+      updateActiveProjectBadge();
+
+      showStatus(`Loading models and tags for "${state.activeProject.name}"...`, 'info');
       state.demoMode = false;
 
       const [tagsRaw, modelsRaw] = await Promise.all([
-        api('GET', 'ModelTags'),
-        api('GET', 'Models'),
+        projectApi('GET', 'ModelTags'),
+        projectApi('GET', 'Models'),
       ]);
 
       const tagsArr = extractArray(tagsRaw);
@@ -128,7 +330,6 @@
         .filter(t => t.id != null)
         .sort((a, b) => a.name.localeCompare(b.name));
 
-      // Build initial assignments from either tag objects or model objects
       state.initialAssigned = new Map();
       for (const t of state.tags) {
         const set = new Set();
@@ -143,7 +344,6 @@
         state.initialAssigned.set(t.id, set);
       }
 
-      // Also check if models carry tagIds / modelTags
       for (const m of state.models) {
         const r = m.raw;
         const tids = r.tagIds ?? r.modelTagIds ?? r.tags ?? r.modelTags ?? [];
@@ -157,28 +357,30 @@
         }
       }
 
-      // If no assignments were embedded in GET ModelTags / GET Models, try fetching per-tag models
       const totalFound = [...state.initialAssigned.values()].reduce((s, set) => s + set.size, 0);
       if (totalFound === 0 && state.tags.length > 0 && state.models.length > 0) {
         log('No inline tag-model links found; checking GET ModelTags/{id}/Models...');
         for (const t of state.tags) {
           try {
-            const tm = await api('GET', `ModelTags/${t.id}/Models`);
+            const tm = await projectApi('GET', `ModelTags/${t.id}/Models`);
             const arr = extractArray(tm);
             for (const item of arr) {
               const mid = typeof item === 'object' ? (item.id ?? item.modelId) : item;
               if (mid != null) state.initialAssigned.get(t.id).add(mid);
             }
           } catch {
-            // Stop probing if endpoint doesn't support GET
             break;
           }
         }
       }
 
       cloneInitialToCurrent();
+      populateTagFilterDropdown();
       render();
-      showStatus(`Loaded ${state.models.length} models and ${state.tags.length} tags.`, 'success');
+      showStatus(
+        `Loaded ${state.models.length} models and ${state.tags.length} tags for "${state.activeProject.name}".`,
+        'success'
+      );
     } catch (err) {
       showStatus(err.message, 'error');
       logDrawer.classList.remove('hidden');
@@ -190,6 +392,15 @@
   // === DEMO DATA ===
   function loadDemoData() {
     state.demoMode = true;
+    state.projects = [
+      { id: 'demo-proj-001', name: 'Demo Infrastructure Project' },
+      { id: 'demo-proj-002', name: 'Demo Station Upgrade' },
+    ];
+    state.activeProject = state.projects[0];
+    renderProjectDropdown();
+    selProject.value = state.activeProject.id;
+    updateActiveProjectBadge();
+
     state.models = [
       { id: 100101, name: 'PRJ_SEC1_ARC_3D_Building_A_001' },
       { id: 100102, name: 'PRJ_SEC1_STR_3D_Foundation_001' },
@@ -200,6 +411,7 @@
       { id: 100107, name: 'PRJ_SEC2_CIV_3D_Earthworks_001' },
       { id: 100108, name: 'PRJ_SEC3_GEO_3D_Terrain_001' },
       { id: 100109, name: 'PRJ_SEC3_ENV_3D_NoiseBarrier_001' },
+      { id: 100110, name: 'PRJ_SEC3_TMP_3D_UntaggedDraft_001' },
     ];
     state.tags = [
       { id: 5001, name: 'Section 1' },
@@ -222,8 +434,9 @@
       [5008, new Set([100108])],
     ]);
     cloneInitialToCurrent();
+    populateTagFilterDropdown();
     render();
-    showStatus('Demo mode active — click cells or Shift+Click ranges to test! Switch to Live Data anytime.', 'info');
+    showStatus('Demo mode active — click cells, Shift+Click ranges, or try the filters!', 'info');
   }
 
   function cloneInitialToCurrent() {
@@ -233,9 +446,23 @@
     }
   }
 
-  // === DIFF CALCULATION ===
+  function populateTagFilterDropdown() {
+    const prev = selTagFilter.value;
+    selTagFilter.innerHTML = '<option value="">Any tag</option>';
+    for (const t of state.tags) {
+      const opt = document.createElement('option');
+      opt.value = String(t.id);
+      opt.textContent = t.name;
+      selTagFilter.appendChild(opt);
+    }
+    if (prev && state.tags.some(t => String(t.id) === prev)) {
+      selTagFilter.value = prev;
+    }
+  }
+
+  // === DIFF & FILTER HELPERS ===
   function computeDiffs() {
-    const diffs = []; // [{ tagId, tagName, assign: [], unassign: [] }]
+    const diffs = [];
     let totalChanges = 0;
     for (const t of state.tags) {
       const init = state.initialAssigned.get(t.id) || new Set();
@@ -252,13 +479,16 @@
     return { diffs, totalChanges };
   }
 
-  function isModelModified(modelId) {
+  function getModelChangeState(modelId) {
+    let hasAdd = false;
+    let hasRemove = false;
     for (const t of state.tags) {
-      const a = state.initialAssigned.get(t.id)?.has(modelId) || false;
-      const b = state.currentAssigned.get(t.id)?.has(modelId) || false;
-      if (a !== b) return true;
+      const was = state.initialAssigned.get(t.id)?.has(modelId) || false;
+      const now = state.currentAssigned.get(t.id)?.has(modelId) || false;
+      if (now && !was) hasAdd = true;
+      if (!now && was) hasRemove = true;
     }
-    return false;
+    return { modified: hasAdd || hasRemove, hasAdd, hasRemove };
   }
 
   function isModelUntagged(modelId) {
@@ -268,15 +498,47 @@
     return true;
   }
 
+  function getVisibleTags() {
+    const q = inpTagSearch.value.trim().toLowerCase();
+    if (!q) return state.tags;
+    return state.tags.filter(t => t.name.toLowerCase().includes(q));
+  }
+
   function getVisibleModels() {
     const q = inpSearch.value.trim().toLowerCase();
     const mode = selFilter.value;
+    const tagFilterId = selTagFilter.value;
+    const tagMode = selTagMode.value;
+    const tagIdKey = tagFilterId
+      ? state.tags.find(t => String(t.id) === tagFilterId)?.id
+      : null;
+
     return state.models.filter(m => {
       if (q && !m.name.toLowerCase().includes(q) && !String(m.id).includes(q)) return false;
+
       if (mode === 'untagged' && !isModelUntagged(m.id)) return false;
-      if (mode === 'modified' && !isModelModified(m.id)) return false;
+      if (mode === 'tagged' && isModelUntagged(m.id)) return false;
+      if (mode === 'modified' && !getModelChangeState(m.id).modified) return false;
+      if (mode === 'pending-add' && !getModelChangeState(m.id).hasAdd) return false;
+      if (mode === 'pending-remove' && !getModelChangeState(m.id).hasRemove) return false;
+
+      if (tagIdKey != null) {
+        const hasTag = state.currentAssigned.get(tagIdKey)?.has(m.id) || false;
+        if (tagMode === 'has' && !hasTag) return false;
+        if (tagMode === 'missing' && hasTag) return false;
+      }
+
       return true;
     });
+  }
+
+  function hasActiveFilters() {
+    return Boolean(
+      inpSearch.value.trim() ||
+      selFilter.value !== 'all' ||
+      selTagFilter.value ||
+      inpTagSearch.value.trim()
+    );
   }
 
   // === RENDER MATRIX ===
@@ -284,12 +546,15 @@
     const hasData = state.models.length > 0 || state.tags.length > 0;
     emptyState.classList.toggle('hidden', hasData);
     matrixScroll.classList.toggle('hidden', !hasData);
+    btnClearFilters.classList.toggle('hidden', !hasActiveFilters());
     if (!hasData) return;
 
     const visibleModels = getVisibleModels();
+    const visibleTags = getVisibleTags();
     const { totalChanges } = computeDiffs();
 
-    statsPill.textContent = `${visibleModels.length}/${state.models.length} models • ${state.tags.length} tags`;
+    statsPill.textContent =
+      `${visibleModels.length}/${state.models.length} models • ${visibleTags.length}/${state.tags.length} tags`;
     btnApply.disabled = totalChanges === 0;
     btnRevert.disabled = totalChanges === 0;
     btnApply.textContent = `Apply Changes (${totalChanges})`;
@@ -301,7 +566,7 @@
     thModel.textContent = 'Model Name';
     headRow.appendChild(thModel);
 
-    for (const tag of state.tags) {
+    for (const tag of visibleTags) {
       const th = document.createElement('th');
       const currSet = state.currentAssigned.get(tag.id) || new Set();
       const allVisibleChecked = visibleModels.length > 0 && visibleModels.every(m => currSet.has(m.id));
@@ -343,7 +608,7 @@
       `;
       tr.appendChild(tdModel);
 
-      for (const tag of state.tags) {
+      for (const tag of visibleTags) {
         const td = document.createElement('td');
         const was = state.initialAssigned.get(tag.id)?.has(model.id) || false;
         const now = state.currentAssigned.get(tag.id)?.has(model.id) || false;
@@ -425,7 +690,7 @@
     for (const d of diffs) {
       try {
         showStatus(`Updating tag "${d.tagName}" (+${d.assign.length} / -${d.unassign.length})...`, 'info');
-        await api('POST', `ModelTags/${d.tagId}/Models`, {
+        await projectApi('POST', `ModelTags/${d.tagId}/Models`, {
           assignedModelIdList: d.assign,
           unassignedModelIdList: d.unassign,
         });
@@ -457,11 +722,12 @@
     }
 
     if (state.demoMode) {
-      const id = Math.max(37000, ...state.tags.map(t => Number(t.id) || 0)) + 1;
+      const id = Math.max(5000, ...state.tags.map(t => Number(t.id) || 0)) + 1;
       state.tags.push({ id, name: trimmed });
       state.tags.sort((a, b) => a.name.localeCompare(b.name));
       state.initialAssigned.set(id, new Set());
       state.currentAssigned.set(id, new Set());
+      populateTagFilterDropdown();
       render();
       showStatus(`[Demo] Created tag "${trimmed}".`, 'success');
       return;
@@ -469,13 +735,14 @@
 
     try {
       showStatus(`Creating tag "${trimmed}"...`, 'info');
-      const created = await api('POST', 'ModelTags', { name: trimmed });
+      const created = await projectApi('POST', 'ModelTags', { name: trimmed });
       const newId = created?.id ?? created?.modelTagId ?? created?.tagId;
       if (newId != null) {
         state.tags.push({ id: newId, name: trimmed, raw: created });
         state.tags.sort((a, b) => a.name.localeCompare(b.name));
         state.initialAssigned.set(newId, new Set());
         state.currentAssigned.set(newId, new Set());
+        populateTagFilterDropdown();
         render();
         showStatus(`Created tag "${trimmed}" (ID ${newId}).`, 'success');
       } else {
@@ -512,7 +779,6 @@
 
     const tagLookup = new Map(state.tags.map(t => [t.name.toLowerCase(), t.id]));
 
-    // Map CSV column index -> tagId
     const colToTagId = new Map();
     const unmatchedTags = [];
     headers.forEach((h, idx) => {
@@ -562,7 +828,7 @@
   // === CSV MATRIX EXPORT ===
   function exportCsv() {
     if (!state.models.length) return;
-    const header = ['Modellname', ...state.tags.map(t => t.name)];
+    const header = ['Model Name', ...state.tags.map(t => t.name)];
     const rows = [header];
     for (const m of state.models) {
       const row = [m.name];
@@ -571,15 +837,39 @@
       }
       rows.push(row);
     }
+    const slug = (state.activeProject?.name || 'bimcollab-tag-matrix')
+      .replace(/[^a-z0-9_-]+/gi, '-')
+      .replace(/^-|-$/g, '')
+      .toLowerCase();
     const csv = '\uFEFF' + rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\n');
     const a = Object.assign(document.createElement('a'), {
       href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })),
-      download: 'bimcollab-tag-matrix.csv',
+      download: `${slug}-tag-matrix.csv`,
     });
     a.click();
   }
 
   // === EVENT WIRING ===
+  inpToken.addEventListener('input', () => {
+    const payload = inspectTokenAndAutoFill();
+    // If both token and Space URL are ready, auto-fetch projects once
+    if (payload && inpOrigin.value.trim() && state.projects.length === 0) {
+      fetchProjects();
+    }
+  });
+
+  btnFetchProjects.addEventListener('click', fetchProjects);
+  inpProjectFilter.addEventListener('input', renderProjectDropdown);
+  selProject.addEventListener('change', () => {
+    if (selProject.value) {
+      inpGuid.value = selProject.value;
+      const p = state.projects.find(x => x.id === selProject.value);
+      state.activeProject = p || { id: selProject.value, name: selProject.value };
+      updateActiveProjectBadge();
+    }
+  });
+  inpView.addEventListener('change', updateActiveProjectBadge);
+
   btnLoad.addEventListener('click', loadLiveData);
   btnDemo.addEventListener('click', loadDemoData);
   btnApply.addEventListener('click', applyChanges);
@@ -589,8 +879,21 @@
     showStatus('Reverted all unsaved changes.', 'info');
   });
   btnExport.addEventListener('click', exportCsv);
+
+  // Filters
   inpSearch.addEventListener('input', render);
   selFilter.addEventListener('change', render);
+  selTagMode.addEventListener('change', render);
+  selTagFilter.addEventListener('change', render);
+  inpTagSearch.addEventListener('input', render);
+  btnClearFilters.addEventListener('click', () => {
+    inpSearch.value = '';
+    selFilter.value = 'all';
+    selTagMode.value = 'has';
+    selTagFilter.value = '';
+    inpTagSearch.value = '';
+    render();
+  });
 
   $('btn-eye').addEventListener('click', () => {
     inpToken.type = inpToken.type === 'password' ? 'text' : 'password';
@@ -637,7 +940,6 @@
     selCsvCol.innerHTML = parsed.headers
       .map((h, i) => `<option value="${i}">${escapeHtml(h || `Column ${i + 1}`)}</option>`)
       .join('');
-    // Auto-select "Modellname (neu)" if present
     const neuIdx = parsed.headers.findIndex(h => /neu/i.test(h));
     if (neuIdx >= 0) selCsvCol.value = String(neuIdx);
     modalCsv.classList.remove('hidden');

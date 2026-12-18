@@ -11,25 +11,51 @@
     <div class="brand">
       <div class="brand-dot"></div>
       <div>
-        <h1>BIMcollab Model Tag Matrix</h1>
+        <div class="brand-title-row">
+          <h1>BIMcollab Model Tag Matrix</h1>
+          <span id="active-project-badge" class="project-badge hidden"></span>
+        </div>
         <p class="subtitle">Click cells to assign/unassign model tags &bull; Shift+Click for ranges &bull; Import/Export Excel CSV</p>
       </div>
     </div>
     <div class="topbar-actions">
+      <span id="token-status" class="token-status hidden"></span>
       <button id="btn-demo" class="btn secondary" title="Load sample data to test the UI">Load Demo</button>
       <button id="btn-toggle-log" class="btn secondary">API Log</button>
     </div>
   </header>
 
   <section class="connection-bar">
-    <label class="field">
-      <span>Space URL</span>
+    <label class="field field-token">
+      <span>1. Bearer Token <small>(paste from DevTools &rarr; Network &rarr; Authorization)</small></span>
+      <div class="token-wrap">
+        <input id="inp-token" type="password" placeholder="Paste eyJ... token (auto-detects Space URL &amp; loads projects)" autocomplete="off" />
+        <button id="btn-eye" class="icon-btn" type="button" title="Show/hide token">&#128065;</button>
+      </div>
+    </label>
+
+    <label class="field field-origin">
+      <span>2. Space URL</span>
       <input id="inp-origin" type="text" placeholder="https://your-space.bimcollab.com" />
     </label>
-    <label class="field field-guid">
-      <span>Project GUID</span>
+
+    <button id="btn-fetch-projects" class="btn secondary" title="Fetch accessible projects using your Bearer token">Fetch Projects</button>
+
+    <label class="field field-project">
+      <span>3. Project <small id="projects-count-hint"></small></span>
+      <div class="project-picker">
+        <input id="inp-project-filter" type="search" placeholder="Filter projects..." class="hidden" />
+        <select id="sel-project">
+          <option value="">-- Paste token &amp; click Fetch Projects (or enter GUID) --</option>
+        </select>
+      </div>
+    </label>
+
+    <label class="field field-guid" id="manual-guid-wrap">
+      <span>Or Project GUID</span>
       <input id="inp-guid" type="text" placeholder="00000000-0000-0000-0000-000000000000" />
     </label>
+
     <label class="field field-sm">
       <span>View</span>
       <select id="inp-view">
@@ -37,24 +63,32 @@
         <option value="Private">Private</option>
       </select>
     </label>
-    <label class="field field-token">
-      <span>Bearer Token <small>(DevTools &rarr; Network &rarr; Authorization)</small></span>
-      <div class="token-wrap">
-        <input id="inp-token" type="password" placeholder="Paste eyJ... token (stays in memory only)" autocomplete="off" />
-        <button id="btn-eye" class="icon-btn" type="button" title="Show/hide token">&#128065;</button>
-      </div>
-    </label>
-    <button id="btn-load" class="btn primary">Load Live Data</button>
+
+    <button id="btn-load" class="btn primary">Load Models</button>
   </section>
 
   <section class="toolbar">
     <div class="toolbar-left">
-      <input id="inp-search" type="search" placeholder="Filter models by name or ID..." />
-      <select id="sel-filter">
+      <input id="inp-search" type="search" placeholder="Filter models (name or ID)..." />
+      <select id="sel-filter" title="Filter models by assignment state">
         <option value="all">All models</option>
+        <option value="tagged">Tagged only</option>
         <option value="untagged">Untagged only</option>
         <option value="modified">Modified only</option>
+        <option value="pending-add">Pending assigns (+X)</option>
+        <option value="pending-remove">Pending unassigns (-X)</option>
       </select>
+      <div class="tag-filter-group">
+        <select id="sel-tag-mode" title="Filter models by a specific tag">
+          <option value="has">Has tag:</option>
+          <option value="missing">Missing tag:</option>
+        </select>
+        <select id="sel-tag-filter">
+          <option value="">Any tag</option>
+        </select>
+      </div>
+      <input id="inp-tag-search" type="search" placeholder="Filter tag columns..." />
+      <button id="btn-clear-filters" class="btn sm secondary hidden" title="Reset all filters">Clear filters</button>
       <span id="stats-pill" class="stats-pill">0 models &bull; 0 tags</span>
     </div>
 
@@ -75,7 +109,7 @@
   <main class="matrix-shell">
     <div id="empty-state" class="empty-state">
       <h2>Ready to manage your BIMcollab Model Tags</h2>
-      <p>Paste your <strong>Bearer Token</strong> above and click <strong>Load Live Data</strong>, or click <strong>Load Demo</strong> to preview the matrix UI right away.</p>
+      <p>Paste your <strong>Bearer Token</strong> above — it will automatically detect your Space URL (when present in the token) and let you pick a project by name. Or click <strong>Load Demo</strong> to preview the matrix UI right away.</p>
     </div>
     <div id="matrix-scroll" class="matrix-scroll hidden">
       <table id="matrix-table" class="matrix-table">
