@@ -103,22 +103,13 @@
       tokenStatus.className = 'token-status ok';
     }
 
-    // Auto-detect Space URL from iss / aud / custom claims if empty
-    const candidates = [
-      payload.iss,
-      payload.aud,
-      payload.space_url,
-      payload.spaceUrl,
-      payload.tenant,
-      payload.url,
-    ].flat().filter(v => typeof v === 'string');
-
-    for (const c of candidates) {
-      const m = c.match(/https:\/\/[a-z0-9-]+\.bimcollab\.com/i);
-      if (m && !inpOrigin.value.trim()) {
+    // Auto-detect Space URL anywhere in the JWT payload if empty
+    if (!inpOrigin.value.trim()) {
+      const m = JSON.stringify(payload).match(/https:\/\/[a-z0-9-]+\.bimcollab\.com/i);
+      if (m) {
         inpOrigin.value = m[0];
+        try { localStorage.setItem('bc_space_url', m[0]); } catch {}
         log('Auto-detected Space URL from JWT:', m[0]);
-        break;
       }
     }
 
@@ -186,10 +177,42 @@
   function extractArray(data) {
     if (Array.isArray(data)) return data;
     if (!data || typeof data !== 'object') return [];
-    for (const k of ['items', 'projects', 'models', 'modelTags', 'tags', 'data', 'result']) {
+    for (const k of ['items', 'projects', 'projectAccess', 'projectAccesses', 'models', 'modelTags', 'tags', 'data', 'result', 'value']) {
       if (Array.isArray(data[k])) return data[k];
     }
+    // Generic fallback: return the first array property (1 or 2 levels deep)
+    for (const v of Object.values(data)) {
+      if (Array.isArray(v) && v.length > 0) return v;
+    }
+    for (const v of Object.values(data)) {
+      if (v && typeof v === 'object') {
+        for (const nv of Object.values(v)) {
+          if (Array.isArray(nv) && nv.length > 0) return nv;
+        }
+      }
+    }
     return [];
+  }
+
+  function extractProjectsFromUniverseResponse(data) {
+    if (!data || typeof data !== 'object') return [];
+    const found = [];
+    const collect = (arr) => {
+      if (Array.isArray(arr)) found.push(...arr);
+    };
+    collect(data.projects);
+    if (Array.isArray(data.locations)) {
+      for (const loc of data.locations) collect(loc?.projects);
+    }
+    if (Array.isArray(data.locationGroups)) {
+      for (const grp of data.locationGroups) {
+        collect(grp?.projects);
+        if (Array.isArray(grp?.locations)) {
+          for (const loc of grp.locations) collect(loc?.projects);
+        }
+      }
+    }
+    return found;
   }
 
   // === FETCH PROJECTS LIST ===
@@ -199,11 +222,11 @@
       btnFetchProjects.disabled = true;
       showStatus('Fetching accessible projects from BIMcollab...', 'info');
 
-      // Try standard BIMcollab project endpoints in order
+      // Try BIMcollab Nexus Universe endpoint first, then BCF fallbacks
       const endpoints = [
+        '/api/universe/projectaccess',
         '/bcf/bc_2.1/projects',
         '/bcf/2.1/projects',
-        '/moma/projectservice/Projects',
       ];
 
       let list = [];
@@ -211,8 +234,10 @@
       for (const ep of endpoints) {
         try {
           const data = await rawApi('GET', ep);
-          const arr = extractArray(data);
-          if (arr.length > 0 || Array.isArray(data)) {
+          const arr = ep.includes('projectaccess')
+            ? extractProjectsFromUniverseResponse(data)
+            : extractArray(data);
+          if (arr.length > 0) {
             list = arr;
             break;
           }
@@ -223,12 +248,53 @@
 
       if (!list.length && lastErr) throw lastErr;
 
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const pickGuid = (obj) => {
+        if (!obj || typeof obj !== 'object') return '';
+        const direct = [
+          obj.projectGuid, obj.project_guid, obj.guid, obj.Guid,
+          obj.projectUid, obj.uid, obj.uuid, obj.projectId, obj.project_id, obj.id, obj.Id,
+          obj.project?.guid, obj.project?.projectGuid, obj.project?.id,
+        ];
+        for (const v of direct) {
+          if (typeof v === 'string' && UUID_RE.test(v.trim())) return v.trim();
+        }
+        for (const v of Object.values(obj)) {
+          if (typeof v === 'string' && UUID_RE.test(v.trim())) return v.trim();
+          if (v && typeof v === 'object') {
+            for (const nv of Object.values(v)) {
+              if (typeof nv === 'string' && UUID_RE.test(nv.trim())) return nv.trim();
+            }
+          }
+        }
+        const fallback = direct.find(v => v != null && String(v).trim() !== '');
+        return fallback != null ? String(fallback).trim() : '';
+      };
+
+      const seen = new Set();
       state.projects = list
-        .map(p => ({
-          id: (p.project_id ?? p.projectId ?? p.id ?? p.guid ?? p.Id ?? '').trim(),
-          name: (p.name ?? p.projectName ?? p.title ?? p.Name ?? p.project_id ?? p.id ?? '').trim(),
-        }))
-        .filter(p => p.id)
+        .map(p => {
+          const id = pickGuid(p);
+          const rawName = (
+            p.projectName ?? p.name ?? p.title ?? p.Name ??
+            p.project?.name ?? p.project?.title ?? ''
+          ).trim();
+          const code = (p.projectCode ?? '').trim();
+          const displayName = code && rawName && !rawName.includes(code)
+            ? `${code} — ${rawName}`
+            : (rawName || code || id);
+          return {
+            id,
+            name: displayName,
+            status: p.status || '',
+            role: p.role || '',
+          };
+        })
+        .filter(p => {
+          if (!p.id || seen.has(p.id.toLowerCase())) return false;
+          seen.add(p.id.toLowerCase());
+          return true;
+        })
         .sort((a, b) => a.name.localeCompare(b.name));
 
       renderProjectDropdown();
@@ -848,6 +914,15 @@
     });
     a.click();
   }
+
+  // Restore last-used Space URL (non-sensitive convenience; token is never persisted)
+  try {
+    const savedOrigin = localStorage.getItem('bc_space_url');
+    if (savedOrigin && !inpOrigin.value.trim()) inpOrigin.value = savedOrigin;
+  } catch {}
+  inpOrigin.addEventListener('change', () => {
+    try { localStorage.setItem('bc_space_url', inpOrigin.value.trim()); } catch {}
+  });
 
   // === EVENT WIRING ===
   inpToken.addEventListener('input', () => {

@@ -2,7 +2,7 @@
 """
 Local server + CORS proxy for BIMcollab Model Tag Matrix UI.
 Serves static files from this directory and proxies /proxy/<path> to
-https://<space>.bimcollab.com/<path> (restricted to /moma/ and /bcf/ paths).
+https://<space>.bimcollab.com/<path> (restricted to /moma/, /bcf/, and /api/ paths).
 Zero third-party dependencies (Python stdlib only).
 """
 
@@ -24,6 +24,11 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT_DIR), **kwargs)
 
+    def end_headers(self):
+        if not self.path.startswith("/proxy/"):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def log_message(self, format, *args):
         # Never log Authorization headers; keep console output clean
         sys.stderr.write(f"[server] {self.address_string()} - {format % args}\n")
@@ -37,12 +42,16 @@ class ProxyHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(400, {"error": "X-Target-Origin must be an https://*.bimcollab.com URL"})
             return
 
-        # Strip "/proxy" prefix and forward allowed API paths (/moma/ or /bcf/) verbatim
+        # Strip "/proxy" prefix and forward allowed API paths (/moma/, /bcf/, /api/) verbatim
         upstream_path = self.path[len("/proxy"):]
         if not upstream_path.startswith("/"):
             upstream_path = "/" + upstream_path
-        if not (upstream_path.startswith("/moma/") or upstream_path.startswith("/bcf/")):
-            self._send_json(400, {"error": "Proxy path must start with /moma/ or /bcf/"})
+        if not (
+            upstream_path.startswith("/moma/")
+            or upstream_path.startswith("/bcf/")
+            or upstream_path.startswith("/api/")
+        ):
+            self._send_json(400, {"error": "Proxy path must start with /moma/, /bcf/, or /api/"})
             return
         upstream_url = f"{target_origin}{upstream_path}"
 
